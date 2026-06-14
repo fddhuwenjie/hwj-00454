@@ -30,7 +30,7 @@ const getToday = () => new Date().toISOString().split('T')[0];
 
 router.get('/stats', (req, res) => {
   const { weekStart, weekEnd } = getWeekRange();
-  const { monthStart, monthEnd } = getMonthRange();
+  const { monthStart, monthEnd, month } = getMonthRange();
   const today = getToday();
   
   const weekHours = db.prepare(`
@@ -51,6 +51,17 @@ router.get('/stats', (req, res) => {
   const todayEntries = db.prepare('SELECT COUNT(*) as cnt FROM time_entries WHERE entry_date = ?').get(today) as { cnt: number };
   const pendingCount = db.prepare("SELECT COUNT(*) as cnt FROM time_entries WHERE approval_status = 'pending' AND end_time IS NOT NULL").get() as { cnt: number };
   
+  const overtimeStats = db.prepare(`
+    SELECT 
+      COALESCE(SUM(CASE WHEN approval_status = 'approved' THEN duration_hours * multiplier ELSE 0 END), 0) as effective_hours,
+      COALESCE(SUM(CASE WHEN approval_status = 'pending' THEN duration_hours ELSE 0 END), 0) as pending_hours
+    FROM overtime_records
+    WHERE strftime("%Y-%m", overtime_date) = ?
+  `).get(month) as { effective_hours: number; pending_hours: number };
+  
+  const pendingOvertimeCount = db.prepare("SELECT COUNT(*) as cnt FROM overtime_records WHERE approval_status = 'pending'").get() as { cnt: number };
+  const pendingLeaveCount = db.prepare("SELECT COUNT(*) as cnt FROM leave_records WHERE approval_status = 'pending'").get() as { cnt: number };
+  
   res.json({
     success: true,
     data: {
@@ -58,7 +69,11 @@ router.get('/stats', (req, res) => {
       monthHours: Number(monthHours.hours),
       todayHours: Number(todayHours.hours),
       todayEntries: todayEntries.cnt,
-      pendingCount: pendingCount.cnt
+      pendingCount: pendingCount.cnt,
+      overtimeEffectiveHours: Number(overtimeStats.effective_hours),
+      overtimePendingHours: Number(overtimeStats.pending_hours),
+      pendingOvertimeCount: pendingOvertimeCount.cnt,
+      pendingLeaveCount: pendingLeaveCount.cnt
     }
   });
 });
@@ -124,6 +139,7 @@ router.get('/utilization', (req, res) => {
   const lastDay = new Date(y, m, 0).getDate();
   const startDate = `${y}-${String(m).padStart(2, '0')}-01`;
   const endDate = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  const targetMonth = `${y}-${String(m).padStart(2, '0')}`;
   
   let workDays = 0;
   for (let d = 1; d <= lastDay; d++) {
@@ -135,20 +151,41 @@ router.get('/utilization', (req, res) => {
   
   const data = db.prepare(`
     SELECT m.id, m.name, m.role,
-      COALESCE(SUM(CASE WHEN te.end_time IS NOT NULL THEN te.duration_hours ELSE 0 END), 0) as actual_hours
+      COALESCE(SUM(CASE WHEN te.end_time IS NOT NULL THEN te.duration_hours ELSE 0 END), 0) as actual_hours,
+      COALESCE((
+        SELECT SUM(CASE WHEN l.approval_status = 'approved' THEN l.duration_hours ELSE 0 END)
+        FROM leave_records l
+        WHERE l.member_id = m.id
+          AND (
+            (l.start_date >= ? AND l.start_date <= ?)
+            OR (l.end_date >= ? AND l.end_date <= ?)
+            OR (l.start_date <= ? AND l.end_date >= ?)
+          )
+      ), 0) as leave_hours,
+      COALESCE((
+        SELECT SUM(CASE WHEN o.approval_status = 'approved' THEN o.duration_hours * o.multiplier ELSE 0 END)
+        FROM overtime_records o
+        WHERE o.member_id = m.id AND strftime("%Y-%m", o.overtime_date) = ?
+      ), 0) as overtime_effective_hours
     FROM members m
     LEFT JOIN time_entries te ON te.member_id = m.id AND te.entry_date >= ? AND te.entry_date <= ?
     GROUP BY m.id, m.name, m.role
     ORDER BY actual_hours DESC
-  `).all(startDate, endDate).map((r: any) => {
+  `).all(startDate, endDate, startDate, endDate, startDate, endDate, targetMonth, startDate, endDate).map((r: any) => {
     const actual = Number(r.actual_hours);
-    const rate = expectedHours > 0 ? Math.round((actual / expectedHours * 100) * 100) / 100 : 0;
+    const leaveHours = Number(r.leave_hours);
+    const overtimeEffective = Number(r.overtime_effective_hours);
+    const adjustedExpected = Math.max(0, expectedHours - leaveHours);
+    const totalActual = actual + overtimeEffective;
+    const rate = adjustedExpected > 0 ? Math.round((totalActual / adjustedExpected * 100) * 100) / 100 : 0;
     return {
       id: r.id,
       name: r.name,
       role: r.role,
-      actual_hours: actual,
-      expected_hours: expectedHours,
+      actual_hours: totalActual,
+      expected_hours: adjustedExpected,
+      leave_hours: leaveHours,
+      overtime_hours: overtimeEffective,
       utilization_rate: rate,
       status: rate >= 80 ? 'good' : rate >= 60 ? 'warning' : 'low'
     };

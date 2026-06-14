@@ -20,6 +20,10 @@ import costRoutes from './routes/costs.js'
 import reportRoutes from './routes/reports.js'
 import approvalRoutes from './routes/approvals.js'
 import dashboardRoutes from './routes/dashboard.js'
+import templateRoutes from './routes/templates.js'
+import overtimeRoutes from './routes/overtime.js'
+import leaveRoutes from './routes/leaves.js'
+import billingRoutes from './routes/billing.js'
 import { initDatabase } from './db.js'
 
 initDatabase()
@@ -49,6 +53,10 @@ app.use('/api/costs', costRoutes)
 app.use('/api/reports', reportRoutes)
 app.use('/api/approvals', approvalRoutes)
 app.use('/api/dashboard', dashboardRoutes)
+app.use('/api/templates', templateRoutes)
+app.use('/api/overtime', overtimeRoutes)
+app.use('/api/leaves', leaveRoutes)
+app.use('/api/billing', billingRoutes)
 
 /**
  * health

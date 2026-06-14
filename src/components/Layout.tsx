@@ -1,4 +1,4 @@
-import { LayoutDashboard, FolderKanban, Clock, Calculator, FileBarChart, CheckSquare, Users } from 'lucide-react';
+import { LayoutDashboard, FolderKanban, Clock, Calculator, FileBarChart, CheckSquare, Users, CalendarDays, FileText } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useStore } from '@/store';
 import { useEffect, useState } from 'react';
@@ -7,6 +7,8 @@ const navItems = [
   { path: '/', label: '仪表盘', icon: LayoutDashboard },
   { path: '/projects', label: '项目管理', icon: FolderKanban },
   { path: '/time-tracking', label: '工时记录', icon: Clock },
+  { path: '/leave-overtime', label: '加班请假', icon: CalendarDays },
+  { path: '/billing', label: '账单管理', icon: FileText },
   { path: '/costs', label: '成本计算', icon: Calculator },
   { path: '/reports', label: '报表中心', icon: FileBarChart },
   { path: '/approvals', label: '导出与审批', icon: CheckSquare },

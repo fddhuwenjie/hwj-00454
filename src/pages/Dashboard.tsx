@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import StatCard from '@/components/StatCard';
 import Badge from '@/components/Badge';
-import { Clock, CalendarDays, Timer, TrendingUp, AlertTriangle, Users, PieChart, BarChart3 } from 'lucide-react';
+import { Clock, CalendarDays, Timer, TrendingUp, AlertTriangle, Users, PieChart, BarChart3, Zap, CalendarRange } from 'lucide-react';
 import { PieChart as RePie, Pie, Cell, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from 'recharts';
+import { useStore } from '@/store';
 
 interface Stat {
   weekHours: number;
@@ -10,6 +11,17 @@ interface Stat {
   todayHours: number;
   todayEntries: number;
   pendingCount: number;
+  overtimeEffectiveHours: number;
+  overtimePendingHours: number;
+  pendingOvertimeCount: number;
+  pendingLeaveCount: number;
+}
+
+interface LeaveBalance {
+  member_id: number;
+  annual_leave_remaining: number;
+  annual_leave_total: number;
+  annual_leave_used: number;
 }
 
 interface ProjectDist { id: number; name: string; hours: number; color: string; }
@@ -18,32 +30,39 @@ interface UtilMember { id: number; name: string; role: string; actual_hours: num
 interface BudgetAlert { id: number; name: string; client: string; budget_hours: number; used_hours: number; used_cost: number; budget_cost: number; remaining_budget: number; usage_rate: number; is_over: boolean; is_warning: boolean; }
 
 export default function Dashboard() {
+  const { currentUser } = useStore();
   const [stats, setStats] = useState<Stat | null>(null);
   const [projectDist, setProjectDist] = useState<ProjectDist[]>([]);
   const [dailyHours, setDailyHours] = useState<DailyHours[]>([]);
   const [utilization, setUtilization] = useState<UtilMember[]>([]);
   const [budgetAlerts, setBudgetAlerts] = useState<BudgetAlert[]>([]);
+  const [leaveBalance, setLeaveBalance] = useState<LeaveBalance | null>(null);
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
-      const [s, p, d, u, b] = await Promise.all([
+      const [s, p, d, u, b, l] = await Promise.all([
         fetch('/api/dashboard/stats').then(r => r.json()),
         fetch('/api/dashboard/project-dist').then(r => r.json()),
         fetch('/api/dashboard/daily-hours').then(r => r.json()),
         fetch('/api/dashboard/utilization').then(r => r.json()),
-        fetch('/api/dashboard/budget-alert').then(r => r.json())
+        fetch('/api/dashboard/budget-alert').then(r => r.json()),
+        currentUser ? fetch(`/api/leaves/balances?memberId=${currentUser.id}`).then(r => r.json()) : Promise.resolve({ success: false })
       ]);
       if (s.success) setStats(s.data);
       if (p.success) setProjectDist(p.data);
       if (d.success) setDailyHours(d.data);
       if (u.success) setUtilization(u.data);
       if (b.success) setBudgetAlerts(b.data);
+      if (l.success && l.data && l.data.length > 0) {
+        const myBalance = l.data.find((b: LeaveBalance) => b.member_id === currentUser?.id) || l.data[0];
+        setLeaveBalance(myBalance);
+      }
     } catch (e) { console.error(e); }
-  };
+  }, [currentUser]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   const fmt = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
 
@@ -54,11 +73,13 @@ export default function Dashboard() {
         <p className="text-slate-500 mt-1">团队工时与成本概览</p>
       </div>
 
-      <div className="grid grid-cols-4 gap-5 mb-8">
+      <div className="grid grid-cols-6 gap-5 mb-8">
         <StatCard title="本周总工时" value={stats ? `${fmt(stats.weekHours)}h` : '—'} icon={CalendarDays} color="amber" subtitle={`${stats?.todayEntries || 0} 条今日记录`} />
         <StatCard title="本月总工时" value={stats ? `${fmt(stats.monthHours)}h` : '—'} icon={Clock} color="blue" subtitle={`日均 ${stats ? fmt(stats.monthHours / 22) : 0}h`} />
         <StatCard title="今日已记录" value={stats ? `${fmt(stats.todayHours)}h` : '—'} icon={Timer} color="green" trend={stats ? Math.round((stats.todayHours / 8) * 100) : 0} subtitle="目标 8h/天" />
-        <StatCard title="待审批记录" value={stats?.pendingCount || 0} icon={TrendingUp} color="indigo" subtitle="等待经理审核" />
+        <StatCard title="本月有效加班" value={stats ? `${fmt(stats.overtimeEffectiveHours)}h` : '—'} icon={Zap} color="amber" subtitle={`1.5x系数 · 待审 ${fmt(stats?.overtimePendingHours || 0)}h`} />
+        <StatCard title="年假剩余" value={leaveBalance ? `${leaveBalance.annual_leave_remaining.toFixed(1)}天` : '—'} icon={CalendarRange} color="indigo" subtitle={`共 ${leaveBalance?.annual_leave_total || 0} 天 / 已用 ${leaveBalance?.annual_leave_used || 0} 天`} />
+        <StatCard title="待审批记录" value={(stats?.pendingCount || 0) + (stats?.pendingOvertimeCount || 0) + (stats?.pendingLeaveCount || 0)} icon={TrendingUp} color="indigo" subtitle={`工时${stats?.pendingCount || 0} · 加班${stats?.pendingOvertimeCount || 0} · 请假${stats?.pendingLeaveCount || 0}`} />
       </div>
 
       <div className="grid grid-cols-3 gap-5 mb-8">

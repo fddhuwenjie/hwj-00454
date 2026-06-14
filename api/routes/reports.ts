@@ -180,21 +180,44 @@ router.get('/utilization', (req, res) => {
   
   const members = db.prepare(`
     SELECT m.id, m.name, m.role, m.hourly_rate,
-      COALESCE(SUM(CASE WHEN te.end_time IS NOT NULL THEN te.duration_hours ELSE 0 END), 0) as actual_hours
+      COALESCE(SUM(CASE WHEN te.end_time IS NOT NULL THEN te.duration_hours ELSE 0 END), 0) as actual_hours,
+      COALESCE((
+        SELECT SUM(CASE WHEN l.approval_status = 'approved' THEN l.duration_hours ELSE 0 END)
+        FROM leave_records l
+        WHERE l.member_id = m.id
+          AND (
+            (l.start_date >= ? AND l.start_date <= ?)
+            OR (l.end_date >= ? AND l.end_date <= ?)
+            OR (l.start_date <= ? AND l.end_date >= ?)
+          )
+      ), 0) as leave_hours,
+      COALESCE((
+        SELECT SUM(CASE WHEN o.approval_status = 'approved' THEN o.duration_hours * o.multiplier ELSE 0 END)
+        FROM overtime_records o
+        WHERE o.member_id = m.id AND strftime("%Y-%m", o.overtime_date) = ?
+      ), 0) as overtime_effective_hours
     FROM members m
     LEFT JOIN time_entries te ON te.member_id = m.id AND te.entry_date >= ? AND te.entry_date <= ?
     GROUP BY m.id, m.name, m.role, m.hourly_rate
     ORDER BY m.id
-  `).all(startDate, endDate).map((r: any) => {
+  `).all(startDate, endDate, startDate, endDate, startDate, endDate, targetMonth, startDate, endDate).map((r: any) => {
     const actual = Number(r.actual_hours);
-    const rate = expectedHours > 0 ? (actual / expectedHours * 100) : 0;
+    const leaveHours = Number(r.leave_hours);
+    const overtimeEffective = Number(r.overtime_effective_hours);
+    const adjustedExpected = Math.max(0, expectedHours - leaveHours);
+    const totalActual = actual + overtimeEffective;
+    const rate = adjustedExpected > 0 ? (totalActual / adjustedExpected * 100) : 0;
     return {
       id: r.id,
       name: r.name,
       role: r.role,
       hourly_rate: Number(r.hourly_rate),
       actual_hours: actual,
+      overtime_effective_hours: overtimeEffective,
+      total_actual_hours: totalActual,
       expected_hours: expectedHours,
+      leave_hours: leaveHours,
+      adjusted_expected_hours: adjustedExpected,
       work_days: workDays,
       utilization_rate: Math.round(rate * 100) / 100,
       cost: Math.round(actual * Number(r.hourly_rate) * 100) / 100
@@ -202,8 +225,11 @@ router.get('/utilization', (req, res) => {
   });
   
   const totalActual = Math.round(members.reduce((s, m) => s + m.actual_hours, 0) * 100) / 100;
+  const totalOvertime = Math.round(members.reduce((s, m) => s + m.overtime_effective_hours, 0) * 100) / 100;
+  const totalLeave = Math.round(members.reduce((s, m) => s + m.leave_hours, 0) * 100) / 100;
   const totalExpected = expectedHours * members.length;
-  const avgUtilization = totalExpected > 0 ? Math.round((totalActual / totalExpected * 100) * 100) / 100 : 0;
+  const totalAdjustedExpected = Math.round(members.reduce((s, m) => s + m.adjusted_expected_hours, 0) * 100) / 100;
+  const avgUtilization = totalAdjustedExpected > 0 ? Math.round(((totalActual + totalOvertime) / totalAdjustedExpected * 100) * 100) / 100 : 0;
   
   res.json({
     success: true,
@@ -214,7 +240,10 @@ router.get('/utilization', (req, res) => {
       members,
       summary: {
         totalActual,
+        totalOvertime,
+        totalLeave,
         totalExpected,
+        totalAdjustedExpected,
         avgUtilization,
         totalCost: Math.round(members.reduce((s, m) => s + m.cost, 0) * 100) / 100
       }
